@@ -246,6 +246,10 @@ var SettingsTab = class extends import_obsidian2.PluginSettingTab {
         mapping.namePattern = v;
         this.debouncedSave();
       }));
+      new import_obsidian2.Setting(contentEl).setName("Source property").setDesc('Optional. Frontmatter key that receives a link to the note you created this object from, e.g. "project". Only set on newly created notes.').addText((t) => t.setPlaceholder("Key").setValue(mapping.sourcePropertyKey || "").onChange((v) => {
+        mapping.sourcePropertyKey = v;
+        this.debouncedSave();
+      }));
       if (useProperties) {
         new import_obsidian2.Setting(contentEl).setName("Property key").setDesc("Frontmatter property key.").addText((t) => t.setPlaceholder("Key").setValue(mapping.propertyKey || "").onChange((v) => {
           mapping.propertyKey = v;
@@ -340,6 +344,19 @@ var CommandSuggest = class extends import_obsidian2.AbstractInputSuggest {
 
 // src/templater.ts
 var import_obsidian3 = require("obsidian");
+
+// src/relation.ts
+function mergeRelation(current, link) {
+  if (current === void 0 || current === null || current === "") return link;
+  if (Array.isArray(current)) {
+    const items = current.filter((v) => typeof v === "string" && v !== "");
+    return items.includes(link) ? items : [...items, link];
+  }
+  if (typeof current === "string") return current === link ? link : [current, link];
+  return link;
+}
+
+// src/templater.ts
 var TemplaterHandler = class {
   constructor(app) {
     this.app = app;
@@ -365,7 +382,7 @@ var TemplaterHandler = class {
    * setting. Otherwise falls back to manual creation with the basic
    * {{title}} / {{date}} / {{time}} placeholders.
    */
-  async createNoteFromTemplate(templateFile, folderPath, fileName, propertyKey, propertyValue) {
+  async createNoteFromTemplate(templateFile, folderPath, fileName, propertyKey, propertyValue, sourceRelation) {
     const api = this.getApi();
     const sanitizedFolder = sanitizeFolderPath(folderPath);
     let newFile = null;
@@ -396,10 +413,16 @@ var TemplaterHandler = class {
         return null;
       }
     }
-    if (newFile && propertyKey && propertyValue) {
+    const hasProperty = !!(propertyKey && propertyValue);
+    if (newFile && (hasProperty || sourceRelation)) {
       try {
         await this.app.fileManager.processFrontMatter(newFile, (frontmatter) => {
-          frontmatter[propertyKey] = propertyValue;
+          if (propertyKey && propertyValue) {
+            frontmatter[propertyKey] = propertyValue;
+          }
+          if (sourceRelation) {
+            frontmatter[sourceRelation.key] = mergeRelation(frontmatter[sourceRelation.key], sourceRelation.link);
+          }
         });
       } catch (e) {
         console.warn("Objects: Failed to add frontmatter properties:", e);
@@ -773,12 +796,14 @@ var ObjectCreator = class {
         await this.app.vault.createFolder(targetFolder);
       }
       const useProperties = this.plugin.settings.useProperties;
+      const sourceRelation = this.buildSourceRelation(suggestion);
       const newFile = await this.plugin.templater.createNoteFromTemplate(
         templateFile,
         targetFolder,
         sanitizedTitle,
         useProperties ? suggestion.propertyKey : void 0,
-        useProperties ? suggestion.propertyValue : void 0
+        useProperties ? suggestion.propertyValue : void 0,
+        sourceRelation
       );
       if (newFile) {
         this.insertLinkAndFocus(editor, newFile, sourcePath, title, start, end);
@@ -809,6 +834,17 @@ var ObjectCreator = class {
       return this.app.metadataCache.getFirstLinkpathDest(title, "");
     }
     return null;
+  }
+  /**
+   * Builds the relation to the note the user is typing in, if the mapping asks for one.
+   * The link text is the shortest unambiguous path, as Obsidian would write a wikilink.
+   */
+  buildSourceRelation(suggestion) {
+    var _a;
+    const key = (_a = suggestion.sourcePropertyKey) == null ? void 0 : _a.trim();
+    const sourceFile = this.app.workspace.getActiveFile();
+    if (!key || !sourceFile) return void 0;
+    return { key, link: `[[${this.app.metadataCache.fileToLinktext(sourceFile, "")}]]` };
   }
   /**
    * Tries to load the configured template as a TFile.
